@@ -31,19 +31,18 @@
     (let-values ([(body-nodes body-edges) (ast->cfg ast start-node-id exit-id)])
       
       ;; Combine everything
-      (let ([all-nodes (hash-set* (make-hash)
-                                  entry-id entry-node
-                                  exit-id exit-node
-                                  start-node-id start-node
-                                  body-nodes)])
-        (cfg entry-id
-             exit-id
-             all-nodes
-             (cons (cfg-edge entry-id start-node-id #f EDGE-NORMAL)
-                   (append body-edges
-                           (map (λ (n-id) (cfg-edge n-id exit-id #f EDGE-RETURN))
-                                (get-exit-nodes body-nodes body-edges))))
-             (hash))))))
+      (let ([base-nodes (hash entry-id entry-node
+                              exit-id exit-node
+                              start-node-id start-node)])
+        (let ([all-nodes (hash-union base-nodes body-nodes)])
+          (cfg entry-id
+               exit-id
+               all-nodes
+               (cons (cfg-edge entry-id start-node-id #f EDGE-NORMAL)
+                     (append body-edges
+                             (map (λ (n-id) (cfg-edge n-id exit-id #f EDGE-RETURN))
+                                  (get-exit-nodes body-nodes body-edges))))
+               (hash)))))))
 
 ;; Convert AST to CFG nodes and edges
 ;; Returns: (values nodes edges)
@@ -76,17 +75,15 @@
                [join-node (cfg-node join-id NODE-JOIN '() loc)])
            
            ;; Combine
-           (values (hash-set* (make-hash)
-                              branch-id branch-node
-                              join-id join-node
-                              test-nodes
-                              then-nodes
-                              else-nodes)
-                   (append test-edges
-                           then-edges
-                           else-edges
-                           (list (cfg-edge branch-id (get-first-node-id then-nodes) test EDGE-TRUE)
-                                 (cfg-edge branch-id (get-first-node-id else-nodes) test EDGE-FALSE)))))))]
+           (let ([combined-nodes (hash-union (hash-union test-nodes then-nodes) else-nodes)])
+             (values (hash-set* combined-nodes
+                                branch-id branch-node
+                                join-id join-node)
+                     (append test-edges
+                             then-edges
+                             else-edges
+                             (list (cfg-edge branch-id (get-first-node-id then-nodes) test EDGE-TRUE)
+                                   (cfg-edge branch-id (get-first-node-id else-nodes) test EDGE-FALSE))))))))]
 
     ;; Lambda: creates nested CFG (could be analyzed separately)
     [(ast-lambda loc params body)
@@ -99,22 +96,22 @@
     ;; Application: may create cycle if recursive
     [(ast-app loc operator operands)
      (let ([id (fresh-node-id!)])
-       (let-values ([(op-nodes op-edges) (ast->cfg operator entry-id exit-id)]
-                     [(arg-nodes arg-edges) (foldl (λ (arg acc)
-                                                      (let-values ([(n e) (ast->cfg arg entry-id exit-id)])
-                                                        (values (append (list n) (first acc))
-                                                                (append e (second acc)))))
-                                                   '(() ()) operands)])
-         (values (hash-set* (make-hash)
-                            id (cfg-node id NODE-BASIC (list node) loc)
-                            op-nodes
-                            (apply hash-set* (make-hash) arg-nodes))
-                 (append op-edges arg-edges))))]
+       (let-values ([(op-nodes op-edges) (ast->cfg operator entry-id exit-id)])
+         (let-values ([(arg-nodes arg-edges)
+                        (for/fold ([all-nodes (hash)]
+                                   [all-edges '()])
+                                  ([arg operands])
+                          (let-values ([(n e) (ast->cfg arg entry-id exit-id)])
+                            (values (hash-union all-nodes n)
+                                    (append all-edges e))))])
+           (values (hash-set* (hash-union arg-nodes op-nodes)
+                             id (cfg-node id NODE-BASIC (list node) loc))
+                   (append op-edges arg-edges)))))]
 
     ;; Begin: sequence of statements
     [(ast-begin loc exprs)
      (let-values ([(nodes edges)
-                    (for/fold ([all-nodes (make-hash)]
+                    (for/fold ([all-nodes (hash)]
                                [all-edges '()])
                               ([expr exprs])
                         (let-values ([(expr-nodes expr-edges) (ast->cfg expr entry-id exit-id)])
@@ -125,40 +122,46 @@
     ;; Let: bindings then body
     [(ast-let loc bindings body)
      (let-values ([(binding-nodes binding-edges)
-                    (for/fold ([all-nodes (make-hash)]
+                    (for/fold ([all-nodes (hash)]
                                [all-edges '()])
                               ([binding (map cdr bindings)])
                         (let-values ([(n e) (ast->cfg binding entry-id exit-id)])
                           (values (hash-union all-nodes n)
                                   (append all-edges e))))]
                   [(body-nodes body-edges)
-                    (for/fold ([all-nodes (make-hash)]
-                               [all-edges '()])
-                              ([expr body])
-                        (let-values ([(n e) (ast->cfg expr entry-id exit-id)])
-                          (values (hash-union all-nodes n)
-                                  (append all-edges e))))])
+                    (if (list? body)
+                        ;; Body is a list of expressions (treat as implicit begin)
+                        (if (null? body)
+                            (values (hash) '())
+                            (ast->cfg (ast-begin loc body) entry-id exit-id))
+                        ;; Body is a single expression (backward compatibility)
+                        (ast->cfg body entry-id exit-id))])
        (values (hash-union binding-nodes body-nodes)
                (append binding-edges body-edges)))]
 
     ;; Letrec: similar to let but with back-edges
     [(ast-letrec loc bindings body)
      (let-values ([(binding-nodes binding-edges)
-                    (for/fold ([all-nodes (make-hash)]
+                    (for/fold ([all-nodes (hash)]
                                [all-edges '()])
                               ([binding (map cdr bindings)])
                         (let-values ([(n e) (ast->cfg binding entry-id exit-id)])
                           (values (hash-union all-nodes n)
                                   (append all-edges e))))]
                   [(body-nodes body-edges)
-                    (for/fold ([all-nodes (make-hash)]
-                               [all-edges '()])
-                              ([expr body])
-                        (let-values ([(n e) (ast->cfg expr entry-id exit-id)])
-                          (values (hash-union all-nodes n)
-                                  (append all-edges e))))])
+                    (if (list? body)
+                        ;; Body is a list of expressions (treat as implicit begin)
+                        (if (null? body)
+                            (values (hash) '())
+                            (ast->cfg (ast-begin loc body) entry-id exit-id))
+                        ;; Body is a single expression (backward compatibility)
+                        (ast->cfg body entry-id exit-id))])
        (values (hash-union binding-nodes body-nodes)
-               (append binding-edges body-edges))))])
+               (append binding-edges body-edges)))]
+    
+    ;; Define: extract the value/body and build CFG for it
+    [(ast-define loc name value)
+     (ast->cfg value entry-id exit-id)]))
 
 ;; Helper: get first node ID from a hash of nodes
 (define (get-first-node-id nodes)
@@ -174,9 +177,8 @@
     (filter (λ (node-id) (not (hash-ref has-outgoing node-id #f)))
             (hash-keys nodes))))
 
-;; Helper: union of two hashes
+;; Helper: union of two hashes (works with immutable hashes)
 (define (hash-union h1 h2)
   (for/fold ([result h1])
             ([(k v) (in-hash h2)])
     (hash-set result k v)))
-
