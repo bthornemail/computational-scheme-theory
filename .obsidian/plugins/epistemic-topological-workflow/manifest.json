@@ -5,7 +5,7 @@
 	"minAppVersion": "0.15.0",
 	"description": "Using JSON Canvas as the visualization format, we create a workflow model that guides implementation through explicit knowledge states and reasoning transitions.",
 	"author": "Brian Thorne",
-	"authorUrl": "https://github.com/bthornemail/workflow-canvas-plugin.md",
+	"authorUrl": "https://github.com/bthornemail",
 	"fundingUrl": "https://github.com/bthornemail/funding",
 	"isDesktopOnly": false
 }
